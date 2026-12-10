@@ -101,6 +101,13 @@ projectConfigBuildOnlyFieldGrammar = do
   projectConfigLogsDir <- optionalFieldDefAla "logs-dir" (alaFlag FilePathNT) L.projectConfigLogsDir mempty
   projectConfigClientInstallFlags <- blurFieldGrammar L.projectConfigClientInstallFlags clientInstallFlagsGrammar
   projectConfigBuildTimings <- optionalFieldDef "build-timings" L.projectConfigBuildTimings mempty
+  -- The module cache is deliberately NOT a project-file field: it is a
+  -- user-level setting (see the design doc §3.2). But the record is built
+  -- with RecordWildCards, so the fields still have to be bound here. Using
+  -- plain 'let' (like 'projectConfigConfigFile' above) supplies the default
+  -- without registering a field name, so 'cabal.project' rejects it.
+  let projectConfigModuleCache = mempty
+  let projectConfigModuleCacheDir = mempty
   pure ProjectConfigBuildOnly{..}
 
 projectConfigSharedFieldGrammar :: ProjectConfigPath -> ParsecFieldGrammar' ProjectConfigShared

@@ -189,6 +189,10 @@ testProjectConfigBuildOnly = do
         , cinstInstalldir = Flag "path/to/installdir"
         }
     projectConfigBuildTimings = mempty
+    -- The module cache is user-level only: no project file may set it, so
+    -- the parse result is always the default.
+    projectConfigModuleCache = mempty
+    projectConfigModuleCacheDir = mempty
 
 testProjectConfigShared :: Assertion
 testProjectConfigShared = do

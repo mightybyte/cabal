@@ -19,8 +19,8 @@ import Test.Tasty
 import Test.Tasty.HUnit
 
 import Distribution.Client.Config
-import Distribution.Client.Setup (GlobalFlags (..), InstallFlags (..))
-import Distribution.Simple.Setup (ConfigFlags (..), fromFlag, pattern Flag)
+import Distribution.Client.Setup (GlobalFlags (..), InstallFlags (..), defaultInstallFlags)
+import Distribution.Simple.Setup (ConfigFlags (..), fromFlag, pattern Flag, pattern NoFlag)
 import Distribution.Simple.Utils (ordNub, removeFileForcibly, withTempDirectory)
 import Distribution.Utils.NubList (fromNubList)
 import Distribution.Verbosity
@@ -32,6 +32,8 @@ tests =
   , testCase "canUpdateConfig" canUpdateConfig
   , testCase "doubleUpdateConfig" doubleUpdateConfig
   , testCase "newDefaultConfig" newDefaultConfig
+  , testCase "moduleCacheUserConfig" moduleCacheUserConfig
+  , testCase "moduleCacheDefaultIsUnset" moduleCacheDefaultIsUnset
   ]
 
 nullDiffOnCreateTest :: Assertion
@@ -109,3 +111,31 @@ bracketTest =
     testTearDown :: FilePath -> IO ()
     testTearDown configFile =
       mapM_ removeFileForcibly [configFile, configFile ++ ".backup"]
+
+-- | Requirement: the module cache is enabled from the *user* config file.
+-- It must parse there without an @Unrecognized field@ warning, and the value
+-- must reach 'InstallFlags'. (There is deliberately no cabal.project field.)
+moduleCacheUserConfig :: Assertion
+moduleCacheUserConfig = bracketTest $ \configFile -> do
+  writeFile
+    configFile
+    ( unlines
+        [ "module-cache: True"
+        , "module-cache-dir: /tmp/some-module-cache"
+        ]
+    )
+  config <- loadConfig (mkVerbosity defaultVerbosityHandles silent) (Flag configFile)
+  let flags = savedInstallFlags config
+  assertEqual "module-cache" (Flag True) (installModuleCache flags)
+  assertEqual
+    "module-cache-dir"
+    (Flag "/tmp/some-module-cache")
+    (installModuleCacheDir flags)
+
+-- | Requirement constraint 4: "unset" must be distinguishable from "off", so
+-- that a build with the cache disabled is byte-identical to today's behaviour.
+moduleCacheDefaultIsUnset :: Assertion
+moduleCacheDefaultIsUnset = do
+  let flags = defaultInstallFlags
+  assertEqual "module-cache defaults to unset" NoFlag (installModuleCache flags)
+  assertEqual "module-cache-dir defaults to unset" NoFlag (installModuleCacheDir flags)

@@ -449,6 +449,8 @@ instance Semigroup SavedConfig where
           , installRunTests = combine installRunTests
           , installOfflineMode = combine installOfflineMode
           , installBuildTimings = combine installBuildTimings
+          , installModuleCache = combine installModuleCache
+          , installModuleCacheDir = combine installModuleCacheDir
           }
         where
           combine = combine' savedInstallFlags

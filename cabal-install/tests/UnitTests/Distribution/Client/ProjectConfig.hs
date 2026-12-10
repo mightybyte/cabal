@@ -71,6 +71,28 @@ tests =
            , testProperty "all" prop_roundtrip_legacytypes_all
            ]
   , testGroup
+      "module-cache is user-level only"
+      [ testCase "not a cabal.project field" $ do
+          -- Requirement: enablement is user-level (user config + CLI flag);
+          -- there must be no cabal.project field. Parsing a project file that
+          -- sets it must leave the value unset, and must not throw.
+          forM_ ["module-cache: True\n", "module-cache-dir: /tmp/mc\n"] $ \line -> do
+            let res =
+                  parseLegacyProjectConfig
+                    "cabal.project"
+                    (toUTF8BS ("packages: .\n" ++ line))
+            case res of
+              ParseFailed{} -> pure () -- rejected outright: also acceptable
+              ParseOk _ legacy -> do
+                let buildOnly =
+                      projectConfigBuildOnly (convertLegacyProjectConfig legacy)
+                assertBool
+                  "module-cache must not be settable from cabal.project"
+                  ( projectConfigModuleCache buildOnly == mempty
+                      && projectConfigModuleCacheDir buildOnly == mempty
+                  )
+      ]
+  , testGroup
       "individual parser tests"
       [ testProperty "package location" prop_parsePackageLocationTokenQ
       , testProperty "RelaxedDep" prop_roundtrip_printparse_RelaxedDep
@@ -221,6 +243,8 @@ prop_roundtrip_legacytypes_all config =
   roundtrip_legacytypes
     config
       { projectConfigProvenance = mempty
+      , projectConfigBuildOnly =
+          hackProjectConfigBuildOnly (projectConfigBuildOnly config)
       }
 
 prop_roundtrip_legacytypes_packages :: ProjectConfig -> Property
@@ -237,7 +261,7 @@ prop_roundtrip_legacytypes_packages config =
 prop_roundtrip_legacytypes_buildonly :: ProjectConfigBuildOnly -> Property
 prop_roundtrip_legacytypes_buildonly config =
   roundtrip_legacytypes
-    mempty{projectConfigBuildOnly = config}
+    mempty{projectConfigBuildOnly = hackProjectConfigBuildOnly config}
 
 prop_roundtrip_legacytypes_shared :: ProjectConfigShared -> Property
 prop_roundtrip_legacytypes_shared config =
@@ -309,6 +333,11 @@ hackProjectConfigBuildOnly config =
       projectConfigOnlyDeps = mempty
     , projectConfigOnlyDownload = mempty
     , projectConfigDryRun = mempty
+    , -- The module cache is a user-level setting with no cabal.project
+      -- field, so it is never written to a project file. Like the three
+      -- fields above, it cannot round-trip through one.
+      projectConfigModuleCache = mempty
+    , projectConfigModuleCacheDir = mempty
     }
 
 prop_roundtrip_printparse_shared :: ProjectConfigShared -> Property
@@ -513,6 +542,8 @@ instance Arbitrary ProjectConfigBuildOnly where
       <*> arbitrary
       <*> arbitrary
       <*> arbitrary
+      <*> arbitrary
+      <*> (fmap getShortToken <$> arbitrary)
       <*> (fmap (Text.pack . getShortToken) <$> arbitrary)
       <*> arbitrary
       <*> (fmap getShortToken <$> arbitrary)
@@ -544,6 +575,8 @@ instance Arbitrary ProjectConfigBuildOnly where
       , projectConfigLogsDir = x16
       , projectConfigClientInstallFlags = x17
       , projectConfigBuildTimings = x20
+      , projectConfigModuleCache = x21
+      , projectConfigModuleCacheDir = x22
       } =
       [ ProjectConfigBuildOnly
         { projectConfigVerbosity = x00'
@@ -566,6 +599,8 @@ instance Arbitrary ProjectConfigBuildOnly where
         , projectConfigLogsDir = x16
         , projectConfigClientInstallFlags = x17'
         , projectConfigBuildTimings = x20'
+        , projectConfigModuleCache = x21'
+        , projectConfigModuleCacheDir = x22'
         }
       | ( (x00', x01', x02', x03', x04')
           , (x05', x06', x07', x09')
@@ -578,6 +613,7 @@ instance Arbitrary ProjectConfigBuildOnly where
             , (x10, x11, x12, x14)
             , (x17, x18, x19, x20)
             )
+      , (x21', x22') <- shrink (x21, x22)
       ]
       where
         preShrink_NumJobs = fmap (fmap Positive)

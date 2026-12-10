@@ -885,6 +885,8 @@ convertLegacyBuildOnlyFlags
         , installKeepGoing = projectConfigKeepGoing
         , installOfflineMode = projectConfigOfflineMode
         , installBuildTimings = projectConfigBuildTimings
+        , installModuleCache = projectConfigModuleCache
+        , installModuleCacheDir = projectConfigModuleCacheDir
         } = installFlags
 
 convertToLegacyProjectConfig :: ProjectConfig -> LegacyProjectConfig
@@ -1021,6 +1023,8 @@ convertToLegacySharedConfig
           , installRunTests = mempty
           , installOfflineMode = projectConfigOfflineMode
           , installBuildTimings = projectConfigBuildTimings
+          , installModuleCache = projectConfigModuleCache
+          , installModuleCacheDir = projectConfigModuleCacheDir
           }
 
       projectFlags =

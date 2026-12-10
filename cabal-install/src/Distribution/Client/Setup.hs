@@ -2250,6 +2250,8 @@ data InstallFlags = InstallFlags
   , installRunTests :: Flag Bool
   , installOfflineMode :: Flag Bool
   , installBuildTimings :: Flag Bool
+  , installModuleCache :: Flag Bool
+  , installModuleCacheDir :: Flag FilePath
   }
   deriving (Eq, Show, Generic)
   deriving (Semigroup, Monoid) via Generically InstallFlags
@@ -2295,6 +2297,8 @@ defaultInstallFlags =
     , installRunTests = mempty
     , installOfflineMode = Flag False
     , installBuildTimings = Flag False
+    , installModuleCache = NoFlag
+    , installModuleCacheDir = NoFlag
     }
   where
     docIndexFile =
@@ -2805,6 +2809,20 @@ installOptions showOrParseArgs =
           installBuildTimings
           (\v flags -> flags{installBuildTimings = v})
           (yesNoOpt showOrParseArgs)
+       , option
+          ""
+          ["module-cache"]
+          "Reuse compiled modules across separate checkouts of the same package at the same commit."
+          installModuleCache
+          (\v flags -> flags{installModuleCache = v})
+          (boolOpt [] [])
+       , option
+          ""
+          ["module-cache-dir"]
+          "Directory for the module cache (default: a 'module-cache' sibling of the store directory)."
+          installModuleCacheDir
+          (\v flags -> flags{installModuleCacheDir = v})
+          (reqArg "PATH" (succeedReadE Flag) flagToList)
        ]
     ++ case showOrParseArgs of -- TODO: remove when "cabal install"
     -- avoids

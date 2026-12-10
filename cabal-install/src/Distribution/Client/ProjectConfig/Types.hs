@@ -179,6 +179,10 @@ data ProjectConfigBuildOnly = ProjectConfigBuildOnly
   , projectConfigKeepGoing :: Flag Bool
   , projectConfigOfflineMode :: Flag Bool
   , projectConfigKeepTempFiles :: Flag Bool
+  -- | Enable the cross-checkout module build cache. User-level only: this is
+  -- deliberately NOT registered as a project-file field (see design §3.2).
+  , projectConfigModuleCache :: Flag Bool
+  , projectConfigModuleCacheDir :: Flag FilePath
   , projectConfigHttpTransport :: Flag Text
   , projectConfigIgnoreExpiry :: Flag Bool
   , projectConfigCacheDir :: Flag FilePath

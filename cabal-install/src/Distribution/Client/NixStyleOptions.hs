@@ -238,6 +238,9 @@ installOptionNames =
   , "jobs"
   , "keep-going"
   , "offline"
+  , -- cross-checkout module build cache (user-level only)
+    "module-cache"
+  , "module-cache-dir"
   , -- read by @install --lib@ only, to overwrite packages already in the
     -- environment file
     "force-reinstalls"
