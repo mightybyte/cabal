@@ -3,6 +3,7 @@
 **Requirements:** [2026-12-08-module-build-cache-requirements.md](../requirements/2026-12-08-module-build-cache-requirements.md) — FROZEN rev 3
 **Feasibility:** [2026-12-08-module-build-cache-feasibility.md](../feasibility/2026-12-08-module-build-cache-feasibility.md)
 **Gate history:** [round 1](../plans/2026-12-08-module-build-cache-review-triage.md) · [round 2](2026-12-08-module-build-cache-round2.md)
+**W0 spike (config carrier proven):** [W0 result](2026-12-08-module-build-cache-w0-spike.md)
 **Status:** revision 3 — authoritative. Supersedes rev 1 and rev 2.
 **Branch:** `module-build-cache`
 
@@ -124,13 +125,29 @@ produce a flag from a field on it. The value must therefore be threaded:
 
 ```
 InstallFlags (CLI / user config)
-  → BuildTimeSettings            (existing par_strat precedent,
-                                  UnpackedPackage.hs:352-354)
-  → setupHsBuildFlags            (new parameter)
+  → ProjectConfigBuildOnly       (EDIT 1: convertLegacyBuildOnlyFlags)
+  → BuildTimeSettings            (EDIT 2: resolveBuildTimeSettings)
+  → setupHsBuildFlags            (EDIT 3: new parameter)
   → Cabal.BuildFlags { buildModuleCache = … }
   → build_setupHooks → pbci      (Build.hs:212)
   → buildHaskellModules
 ```
+
+**Three edits, not one** (corrected by the W0 spike, which traced the real
+conversion path). Each copies an in-file precedent:
+
+| Edit | File | Precedent |
+|---|---|---|
+| 1 | `ProjectConfig/Legacy.hs` `convertLegacyBuildOnlyFlags` | `installOfflineMode = projectConfigOfflineMode` (`:886`) |
+| 2 | `ProjectConfig.hs` `resolveBuildTimeSettings` | `buildSettingOfflineMode = fromFlag projectConfigOfflineMode` (`:436`) |
+| 3 | `ProjectPlanning.setupHsBuildFlags` | `par_strat` parameter |
+
+Missing any one of them silently drops the value — this is why W0 existed.
+
+`cabal.project` rejection comes for free: `installOptions` are not wholesale
+readable from project files (`Legacy.hs:1440-1442` registers only an explicit
+`addFields` list, which omits e.g. `build-timings` and `offline`). Omitting the
+`addFields` entry *is* the whole mechanism.
 
 `Cabal.BuildFlags` gains:
 
