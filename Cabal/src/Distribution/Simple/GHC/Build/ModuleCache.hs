@@ -99,7 +99,7 @@ import Language.Haskell.Extension (Extension (EnableExtension), KnownExtension (
 
 import qualified Data.Text as Text
 import qualified Distribution.Simple.InstallDirs as InstallDirs
-import Data.Time.Clock (diffTimeToPicoseconds, getCurrentTime, utctDayTime)
+import Data.Time.Clock (addUTCTime, diffTimeToPicoseconds, getCurrentTime, utctDayTime)
 import System.Environment (lookupEnv)
 import System.Directory
   ( copyFileWithMetadata
@@ -253,11 +253,23 @@ copyAndTouch src dst = do
     -- That is the realistic case (a cache entry made by an older build), and
     -- it is what step 2 below has to correct.
     copyFileWithMetadata src dst
-    -- Step 2: stamp it "now". Restored artifacts must be newer than the
-    -- autogen files Cabal has just written, or GHC's mtime-based checker
-    -- rebuilds everything and the cache never hits.
+    -- Step 2: stamp it.
+    --
+    -- Two orderings matter, and both were found the hard way:
+    --
+    -- 1. Restored artifacts must be newer than the autogen files Cabal just
+    --    wrote, or GHC's mtime-based checker rebuilds everything and the
+    --    cache never hits.
+    --
+    -- 2. An object must be strictly newer than its own interface. GHC reports
+    --    "Missing object file" for an object that is not newer than the .hi
+    --    it belongs to (reproducible with plain ghc: copy .o/.hi/.dyn_o/.dyn_hi
+    --    and touch them all at once, and GHC refuses to reuse them). So
+    --    interfaces are stamped at T0 and objects at T0+1s.
     now <- getCurrentTime
-    setModificationTime dst now
+    let isInterface = takeExtension dst `elem` [".hi", ".dyn_hi", ".p_hi", ".p_dyn_hi"]
+        stamp = if isInterface then now else addUTCTime 1 now
+    setModificationTime dst stamp
   case r of
     -- Any copy failure is a miss: a cache hit is an optimisation, and the
     -- build is correct without it.
