@@ -49,7 +49,8 @@ test-suite unit-tests
     UnitTests.Distribution.Utils.CharSet
     UnitTests.Distribution.Utils.Generic
     UnitTests.Distribution.Utils.Json
-    UnitTests.Distribution.Utils.ModuleCache
+    UnitTests.Distribution.Utils.ModuleCache.Keys
+    UnitTests.Distribution.Utils.ModuleCache.Store
     UnitTests.Distribution.Utils.NubList
     UnitTests.Distribution.Utils.Path
     UnitTests.Distribution.Utils.Structured
@@ -69,6 +70,7 @@ test-suite unit-tests
     , directory           >=1.2.7
     , filepath
     , pretty
+    , process
     , QuickCheck          >=2.14  && <2.20
     , tasty               >=1.2.3 && <1.6
     , tasty-hunit
@@ -76,7 +78,11 @@ test-suite unit-tests
     , temporary
     , text
 
-  ghc-options:      -Wall
+  -- -threaded is load-bearing: the module-cache two-process concurrency test
+  -- forks two threads that block in rawSystem. Without a threaded RTS those
+  -- threads serialize, so the child processes never overlap and the test
+  -- proves nothing.
+  ghc-options:      -Wall -threaded
   default-language: GHC2021
 
 test-suite parser-tests

@@ -4,7 +4,7 @@
 -- the same source tree at two different absolute paths must produce identical
 -- keys. That is the whole basis of cross-checkout reuse.
 {-# LANGUAGE DataKinds #-}
-module UnitTests.Distribution.Utils.ModuleCache
+module UnitTests.Distribution.Utils.ModuleCache.Keys
   ( tests
   ) where
 

@@ -3,6 +3,7 @@ module Main
     ) where
 
 import Test.Tasty
+import System.Environment (getArgs)
 import Test.Tasty.Options
 
 import Data.Proxy
@@ -21,7 +22,8 @@ import qualified UnitTests.Distribution.System
 import qualified UnitTests.Distribution.Utils.CharSet
 import qualified UnitTests.Distribution.Utils.Generic
 import qualified UnitTests.Distribution.Utils.Json
-import qualified UnitTests.Distribution.Utils.ModuleCache
+import qualified UnitTests.Distribution.Utils.ModuleCache.Keys
+import qualified UnitTests.Distribution.Utils.ModuleCache.Store
 import qualified UnitTests.Distribution.Utils.NubList
 import qualified UnitTests.Distribution.Utils.Path
 import qualified UnitTests.Distribution.Utils.Structured
@@ -56,8 +58,10 @@ tests =
     , testGroup "Distribution.Utils.Generic"
         UnitTests.Distribution.Utils.Generic.tests
     , testGroup "Distribution.Utils.Json" UnitTests.Distribution.Utils.Json.tests
-    , testGroup "Distribution.Utils.ModuleCache"
-        UnitTests.Distribution.Utils.ModuleCache.tests
+    , testGroup "Distribution.Utils.ModuleCache.Keys"
+        UnitTests.Distribution.Utils.ModuleCache.Keys.tests
+    , testGroup "Distribution.Utils.ModuleCache.Store"
+        UnitTests.Distribution.Utils.ModuleCache.Store.tests
     , testGroup "Distribution.Utils.NubList"
         UnitTests.Distribution.Utils.NubList.tests
     , testGroup "Distribution.Utils.Path"
@@ -105,7 +109,16 @@ instance IsOption GhcPath where
   parseValue   = Just . GhcPath
 
 main :: IO ()
-main =
-  defaultMainWithIngredients
-    (includingOptions extraOptions : defaultIngredients)
-    tests
+main = do
+  args <- getArgs
+  case args of
+    -- Child mode: populate one module-cache entry, then exit. Used by the
+    -- two-process concurrency test, which needs real OS processes because the
+    -- store's lock is a per-process advisory file lock.
+    ("--populate-child" : cacheRoot : key : rendezvous : self : _) -> do
+      UnitTests.Distribution.Utils.ModuleCache.Store.populateChild
+        cacheRoot key rendezvous (read self)
+    _ ->
+      defaultMainWithIngredients
+        (includingOptions extraOptions : defaultIngredients)
+        tests
