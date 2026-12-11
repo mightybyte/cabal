@@ -9,8 +9,8 @@ module Distribution.Simple.GHC.Build.Modules
   , componentInputs
   ) where
 
-import Debug.Trace (trace)
 import Control.Monad.IO.Class
+import System.IO.Unsafe (unsafePerformIO)
 import Distribution.Compat.Prelude
 
 import Data.List (sortOn, (\\))
@@ -407,15 +407,22 @@ buildHaskellModules numJobs ghcProg mbMainFile inputModules buildTargetDir neede
           _ -> Nothing
       cacheCtx =
         mkModuleCacheContext cacheFlags pbci (coerceSymbolicPath buildTargetDir) neededLibWays
+      -- Preprocessed sources (.hsc, .chs, ...) are found by Cabal looking for
+      -- those files beside the module path, so we can only tell by checking
+      -- what actually exists on disk. Constructing candidate names and
+      -- matching them unconditionally would exclude every component.
+      cacheExcluded = unsafePerformIO $ do
+        existing <- filterM doesFileExist cacheCandidateSources
+        pure $
+          case exclusionReason bi of
+            Nothing -> preprocessedSourceExcluded existing
+            j -> j
       cacheCandidateSources =
-        [ ModuleName.toFilePath m ++ ext
+        [ d FP.</> (ModuleName.toFilePath m ++ ext)
         | m <- inputModules
         , ext <- [".hsc", ".chs", ".x", ".y", ".ly", ".cpphs"]
+        , d <- "" : mccSourceDirs cacheCtx
         ]
-      cacheExcluded =
-        case exclusionReason bi of
-          Nothing -> preprocessedSourceExcluded cacheCandidateSources
-          j -> j
       -- Resolve a module to (package-relative, absolute) source paths. Only
       -- the relative one enters the key; the absolute one is just read.
       cacheResolve m = do

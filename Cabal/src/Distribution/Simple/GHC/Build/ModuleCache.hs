@@ -367,6 +367,23 @@ wayArtifactSuffixes way =
         WayProfDyn -> "p_dyn_"
    in [stem ++ "o", stem ++ "hi"]
 
+-- | All artifact suffixes for a requested way set.
+--
+-- GHC builds both static and dynamic artifacts in one pass when it uses
+-- @-dynamic-too@, even if only 'StaticWay' was requested. So a static-only
+-- build still produces @dyn_o@/@dyn_hi@, and a cache that recorded only
+-- @o@/@hi@ would make GHC report \"Missing dynamic object file\" and throw
+-- away the restored work.
+artifactSuffixesFor :: [WayTag] -> [String]
+artifactSuffixesFor ways =
+  ordNub (concatMap wayArtifactSuffixes expanded)
+  where
+    expanded = ways ++ extra
+    extra
+      | WayStatic `elem` ways = [WayDyn]
+      | WayDyn `elem` ways = [WayStatic]
+      | otherwise = []
+
 -- | Snapshot a module's artifacts in the build directory.
 --
 -- Taken immediately after 'restoreModules', so a module that was not restored
@@ -386,7 +403,7 @@ snapshotArtifacts outDir kctx m = do
       Right stamp -> Just (suffix, stamp)
   pure (Map.fromList entries)
   where
-    suffixes = concatMap wayArtifactSuffixes (mkcWays kctx)
+    suffixes = artifactSuffixesFor (mkcWays kctx)
 
 artifactStamp :: FilePath -> IO (Integer, Integer)
 artifactStamp path = do
@@ -481,8 +498,7 @@ populateModuleCache verbosity layout componentKey kctx outDir resolveSource modu
             else do
               let candidates =
                     [ (suffix, "m/" ++ ModuleName.toFilePath m <.> suffix)
-                    | way <- mkcWays kctx
-                    , suffix <- wayArtifactSuffixes way
+                    | suffix <- artifactSuffixesFor (mkcWays kctx)
                     ]
               onDisk <-
                 filterM

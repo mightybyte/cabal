@@ -4328,8 +4328,10 @@ setupHsBuildFlags par_strat buildSettings elab _ common =
           else mempty
     , -- User-level enablement, resolved through BuildTimeSettings. Unset
       -- means off, and off reproduces today's behaviour exactly.
-      buildModuleCache = mempty
-    , buildModuleCacheDir = mempty
+      buildModuleCache =
+        toFlag (buildSettingModuleCache buildSettings)
+    , buildModuleCacheDir =
+        maybeToFlag (buildSettingModuleCacheDir buildSettings)
     }
 
 -- | The cache switches cabal-install passes to the build command.
