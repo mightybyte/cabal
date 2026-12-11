@@ -4324,6 +4324,11 @@ setupHsBuildFlags par_strat elab _ common =
           then -- Cabal 3.11 is the first version that supports parallelism semaphores
             par_strat
           else mempty
+    , -- The module cache is user-level and off unless enabled; W7 wires the
+      -- flag through BuildTimeSettings in a later step. Until then this stays
+      -- unset, which means "off" and reproduces today's behaviour exactly.
+      buildModuleCache = mempty
+    , buildModuleCacheDir = mempty
     }
 
 setupHsBuildArgs :: ElaboratedConfiguredPackage -> [String]

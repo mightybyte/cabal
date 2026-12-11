@@ -1,3 +1,4 @@
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE RecordWildCards #-}
 
 -- | Materialising cached module artifacts into a component's build directory,
@@ -53,6 +54,15 @@ module Distribution.Simple.GHC.Build.ModuleCache
   , PopulationSummary (..)
   , summariseOutcomes
 
+    -- * Reporting
+  , RestoreReport (..)
+  , reportRestore
+
+    -- * Wiring
+  , ModuleCacheContext (..)
+  , mkModuleCacheContext
+  , moduleCacheFlagsFromBuildFlags
+
     -- * Exclusions
   , ExclusionReason (..)
   , exclusionReason
@@ -68,17 +78,29 @@ import qualified Data.Map.Strict as Map
 import Distribution.ModuleName (ModuleName)
 import qualified Distribution.ModuleName as ModuleName
 import Distribution.PackageDescription (BuildInfo)
+import Distribution.Simple.Build.Inputs (PreBuildComponentInputs (..), buildBI, buildComponent, buildCompiler)
+import Distribution.Simple.BuildWay (BuildWay (..))
+import Distribution.Simple.Setup.Build (BuildFlags (..))
+import Distribution.Simple.Flag (flagToMaybe, fromFlagOrDefault)
+import Distribution.Simple.InstallDirs (fromPathTemplate)
+import Distribution.Compiler (CompilerFlavor (GHC))
+import Distribution.Simple.Compiler (compilerAbiTag, compilerId)
+import Distribution.Simple.LocalBuildInfo (LocalBuildInfo (installDirTemplates), mbWorkDirLBI)
+import Distribution.Types.Component (componentName)
 import qualified Distribution.PackageDescription as PD
-import Distribution.Simple.Utils (debug, ordNub)
+import Distribution.Simple.Utils (debug, ordNub, warn)
 import Distribution.Utils.ModuleCache
 import Distribution.Utils.ModuleCache.Store
-import Distribution.Utils.Path hiding ((</>))
+import Distribution.Utils.Path (CWD, Build, FileOrDir (Dir, File), Pkg, SymbolicPath, getSymbolicPath, makeSymbolicPath)
+import System.FilePath ((</>))
 import Distribution.Verbosity (Verbosity)
 import Distribution.Pretty (prettyShow)
 import Language.Haskell.Extension (Extension (EnableExtension), KnownExtension (QuasiQuotes, TemplateHaskell))
 
 import qualified Data.Text as Text
+import qualified Distribution.Simple.InstallDirs as InstallDirs
 import Data.Time.Clock (diffTimeToPicoseconds, getCurrentTime, utctDayTime)
+import System.Environment (lookupEnv)
 import System.Directory
   ( copyFileWithMetadata
   , removeFile
@@ -88,7 +110,7 @@ import System.Directory
   , getModificationTime
   , setModificationTime
   )
-import System.FilePath (dropExtension, takeDirectory, takeExtension, (</>))
+import System.FilePath (dropExtension, takeDirectory, takeExtension, (<.>))
 
 -- | How the module cache should behave for this invocation.
 --
@@ -500,3 +522,140 @@ verifyArtifact from to = do
   srcSize <- getFileSize from
   dstSize <- getFileSize to
   pure (srcSize == dstSize)
+
+-------------------------------------------------------------------------------
+-- Reporting
+-------------------------------------------------------------------------------
+
+-- | What to tell the user about one component, once the build has finished.
+data RestoreReport = RestoreReport
+  { reportFromCache :: Int
+  -- ^ Modules materialised and not recompiled by GHC.
+  , reportCompiled :: Int
+  , reportExcluded :: Maybe ExclusionReason
+  -- ^ @Just@ when the component was skipped entirely.
+  , reportUnusable :: Maybe String
+  -- ^ @Just@ when the cache was enabled but could not be used at all. This is
+  -- the only signal a user gets for the silent-degradation case, so it is
+  -- reported at normal verbosity rather than hidden at @-v2@.
+  }
+
+-- | Emit the reporting for one component.
+--
+-- Levels (the requirements fix these; @--verbose@ is the same level as @-v2@,
+-- so there is one threshold, not two):
+--
+-- * silent: nothing
+-- * normal: the \"Restored N modules\" line (only when N > 0), and the
+--   unusable-cache warning
+-- * verbose: per-module detail and the hit/miss summary, plus exclusion reasons
+--
+-- Aggregation across components into one line per package happens at the
+-- caller, which is the level the requirements name.
+reportRestore :: Verbosity -> RestoreReport -> IO ()
+reportRestore verbosity r = do
+  case reportUnusable r of
+    Just why ->
+      warn verbosity $
+        "Warning: module cache unusable ("
+          ++ why
+          ++ "); building without it. "
+          ++ "Pass --disable-module-cache to silence this."
+    Nothing -> pure ()
+  case reportExcluded r of
+    Just reason ->
+      debug verbosity $
+        "module cache: component skipped (" ++ explainExclusion reason ++ ")"
+    Nothing -> pure ()
+  debug verbosity $
+    "module cache: "
+      ++ show (reportFromCache r)
+      ++ " hit, "
+      ++ show (reportCompiled r)
+      ++ " miss"
+
+-- | Human-readable exclusion reason, for the @-v2@ line.
+explainExclusion :: ExclusionReason -> String
+explainExclusion reason = case reason of
+  ExcludedTemplateHaskell -> "template haskell"
+  ExcludedPreprocessor what -> what
+  ExcludedCppIncludes -> "cpp includes"
+
+-------------------------------------------------------------------------------
+-- Wiring
+-------------------------------------------------------------------------------
+
+-- | Everything the build hook needs, assembled once per component.
+data ModuleCacheContext = ModuleCacheContext
+  { mccLayout :: StoreLayout
+  , mccComponentKey :: String
+  , mccKeyContext :: ModuleKeyContext
+  , mccSourceDirs :: [FilePath]
+  , mccWorkDir :: Maybe (SymbolicPath CWD (Dir Pkg))
+  }
+
+-- | Build flags to cache flags. Off unless explicitly enabled: an unset flag
+-- must behave exactly like today.
+moduleCacheFlagsFromBuildFlags :: BuildFlags -> ModuleCacheFlags
+moduleCacheFlagsFromBuildFlags flags =
+  ModuleCacheFlags
+    { moduleCacheEnabled = fromFlagOrDefault False (buildModuleCache flags)
+    , -- cabal-install resolves the real path (it owns the Cabal dir layout)
+      -- and passes it through BuildFlags. This default keeps the library
+      -- usable standalone.
+      moduleCacheRoot = fromMaybe "" (flagToMaybe (buildModuleCacheDir flags))
+    }
+
+-- | Assemble the per-component context from the build inputs.
+mkModuleCacheContext
+  :: ModuleCacheFlags
+  -> PreBuildComponentInputs
+  -> SymbolicPath Pkg (Dir Build)
+  -> [BuildWay]
+  -> ModuleCacheContext
+mkModuleCacheContext flags pbci _targetDir ways =
+  ModuleCacheContext
+    { mccLayout = defaultStoreLayout (moduleCacheRoot flags)
+    , mccComponentKey = key
+    , mccKeyContext = keyCtx
+    , mccSourceDirs = map getSymbolicPath (PD.hsSourceDirs bi)
+    , mccWorkDir = mbWorkDirLBI lbi
+    }
+  where
+    lbi = localBuildInfo pbci
+    bi = buildBI pbci
+    comp = buildCompiler pbci
+    compId = prettyShow (componentName (buildComponent pbci))
+
+    keyCtx =
+      ModuleKeyContext
+        { mkcComponent = compId
+        , mkcCompilerId = prettyShow (compilerId comp)
+        , mkcCompilerAbiTag = prettyShow (compilerAbiTag comp)
+        , mkcInstallDirs =
+            [ ("prefix", fromPathTemplate (InstallDirs.prefix tmpl))
+            ]
+        , mkcOptions =
+            map Text.unpack (PD.hcOptions GHC bi)
+              ++ map Text.unpack (PD.cppOptions bi)
+              ++ map show (PD.usedExtensions bi)
+        , mkcDependencies = []
+        , mkcWays = map toWayTag ways
+        }
+
+    tmpl = installDirTemplates lbi
+
+    key =
+      hashComponent
+        defaultComponentKeyInputs
+          { ckiComponent = compId
+          , ckiCompilerId = prettyShow (compilerId comp)
+          , ckiCompilerAbiTag = prettyShow (compilerAbiTag comp)
+          , ckiConfig = mkcOptions keyCtx
+          }
+
+    toWayTag w = case w of
+      StaticWay -> WayStatic
+      DynWay -> WayDyn
+      ProfWay -> WayProf
+      ProfDynWay -> WayProfDyn

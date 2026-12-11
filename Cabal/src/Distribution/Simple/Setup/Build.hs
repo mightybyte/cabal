@@ -55,6 +55,11 @@ data BuildFlags = BuildFlags
   , buildProgramArgs :: [(String, [String])]
   , buildNumJobs :: Flag (Maybe Int)
   , buildUseSemaphore :: Flag String
+  , buildModuleCache :: Flag Bool
+  -- ^ Enable the cross-checkout module cache for this build. Not persisted in
+  -- @setup-config@: this arrives per invocation through 'BuildFlags'.
+  , buildModuleCacheDir :: Flag FilePath
+  -- ^ Cache root, resolved by cabal-install (which owns the Cabal dir layout).
   }
   deriving (Read, Show, Generic)
   deriving (Semigroup, Monoid) via Generically BuildFlags
@@ -94,6 +99,8 @@ defaultBuildFlags =
     , buildProgramArgs = []
     , buildNumJobs = mempty
     , buildUseSemaphore = NoFlag
+    , buildModuleCache = NoFlag
+    , buildModuleCacheDir = NoFlag
     }
 
 buildCommand :: ProgramDb -> CommandUI BuildFlags
@@ -155,6 +162,13 @@ buildOptions progDb showOrParseArgs =
         buildUseSemaphore
         (\v flags -> flags{buildUseSemaphore = v})
         (reqArg' "SEMAPHORE" Flag flagToList)
+    , option
+        ""
+        ["module-cache"]
+        "Reuse compiled modules across separate checkouts of the same package at the same commit."
+        buildModuleCache
+        (\v flags -> flags{buildModuleCache = v})
+        (boolOpt [] [])
     ]
     ++ programDbPaths
       progDb

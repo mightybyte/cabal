@@ -18,18 +18,43 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Distribution.CabalSpecVersion
 import Distribution.ModuleName (ModuleName)
+import qualified Distribution.ModuleName as ModuleName
 import qualified Distribution.PackageDescription as PD
 import Distribution.Pretty
 import Distribution.Simple.Build.Inputs
 import Distribution.Simple.BuildWay
 import Distribution.Simple.Compiler
 import Distribution.Simple.Errors (CabalException (StandaloneBytecodeNotSupportedYet))
+import Distribution.Simple.GHC.Build.ModuleCache
+  ( RestoreReport (..)
+  , RestoreResult (..)
+  , classifyOutcomes
+  , exclusionReason
+  , mccComponentKey
+  , mccKeyContext
+  , mccLayout
+  , mccSourceDirs
+  , mccWorkDir
+  , mkModuleCacheContext
+  , moduleCacheEnabled
+  , moduleCacheFlagsFromBuildFlags
+  , populateModuleCache
+  , preprocessedSourceExcluded
+  , reportRestore
+  , restoreModules
+  , snapshotArtifacts
+  , summariseOutcomes
+  , summaryCompiled
+  , summaryFromCache
+  )
 import Distribution.Simple.GHC.Build.Utils
 import qualified Distribution.Simple.GHC.Internal as Internal
 import qualified Distribution.Simple.Hpc as Hpc
 import Distribution.Simple.LocalBuildInfo
 import Distribution.Simple.Program.GHC
 import Distribution.Simple.Program.Types
+import System.Directory (doesFileExist)
+import qualified System.FilePath as FP
 import Distribution.Simple.Setup.Common
 import Distribution.Simple.Utils
 import Distribution.Types.Benchmark
@@ -371,9 +396,85 @@ buildHaskellModules numJobs ghcProg mbMainFile inputModules buildTargetDir neede
             -- both ways.
             copyDirectoryRecursive verbosity (i profDynDir) (i profDir)
           _ -> return ()
+      -- === module cache =====================================================
+      -- Off by default and a complete no-op when off, so a disabled build is
+      -- indistinguishable from today (requirements constraint 4).
+      cacheFlags = moduleCacheFlagsFromBuildFlags (fromMaybe mempty cacheBuildFlags)
+      cacheBuildFlags =
+        case what of
+          BuildNormal bf -> Just bf
+          _ -> Nothing
+      cacheCtx =
+        mkModuleCacheContext cacheFlags pbci (coerceSymbolicPath buildTargetDir) neededLibWays
+      cacheCandidateSources =
+        [ ModuleName.toFilePath m ++ ext
+        | m <- inputModules
+        , ext <- [".hsc", ".chs", ".x", ".y", ".ly", ".cpphs"]
+        ]
+      cacheExcluded =
+        case exclusionReason bi of
+          Nothing -> preprocessedSourceExcluded cacheCandidateSources
+          j -> j
+      -- Resolve a module to (package-relative, absolute) source paths. Only
+      -- the relative one enters the key; the absolute one is just read.
+      cacheResolve m = do
+        let rel = ModuleName.toFilePath m ++ ".hs"
+            cands = [d FP.</> rel | d <- mccSourceDirs cacheCtx] ++ [rel]
+            absOf q = maybe q (FP.</> q) (getSymbolicPath <$> mccWorkDir cacheCtx)
+        found <- filterM (doesFileExist . absOf) cands
+        case found of
+          (q : _) -> pure (Just (FP.normalise q, absOf q))
+          [] -> pure Nothing
+
+      -- Nothing: cache off. Just (Left reason): on but excluded.
+      -- Just (Right (ctx, resolve)): on and usable.
+      cachePlan
+        | not (moduleCacheEnabled cacheFlags) = Nothing
+        | Just r <- cacheExcluded = Just (Left r)
+        | otherwise = Just (Right (cacheCtx, cacheResolve))
+
+      runWithCache = case cachePlan of
+        Nothing -> sequence_ orderedBuilds
+        Just (Left reason) -> do
+          sequence_ orderedBuilds
+          reportRestore verbosity (RestoreReport 0 0 (Just reason) Nothing)
+        Just (Right (ctx, resolve)) -> do
+          r <-
+            restoreModules
+              verbosity
+              (mccLayout ctx)
+              (mccComponentKey ctx)
+              (mccKeyContext ctx)
+              (i buildTargetDir)
+              resolve
+              inputModules
+          let restored = case r of RestoreResult ms -> ms
+          snaps <-
+            for restored $ \m ->
+              (,) m <$> snapshotArtifacts (i buildTargetDir) (mccKeyContext ctx) m
+          sequence_ orderedBuilds
+          populateModuleCache
+            verbosity
+            (mccLayout ctx)
+            (mccComponentKey ctx)
+            (mccKeyContext ctx)
+            (i buildTargetDir)
+            resolve
+            inputModules
+          outcomes <- classifyOutcomes (i buildTargetDir) (mccKeyContext ctx) snaps
+          let summary = summariseOutcomes outcomes
+          reportRestore
+            verbosity
+            RestoreReport
+              { reportFromCache = summaryFromCache summary
+              , reportCompiled =
+                  summaryCompiled summary + (length inputModules - length snaps)
+              , reportExcluded = Nothing
+              , reportUnusable = Nothing
+              }
      in
       -- REVIEW:ADD? info verbosity "Building Haskell Sources..."
-      sequence_ orderedBuilds
+      runWithCache
   return buildOpts
 
 -- | Returns the corresponding 'Hpc.Way' for a 'BuildWay'
