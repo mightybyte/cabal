@@ -39,6 +39,7 @@ test-suite unit-tests
     UnitTests.Distribution.Simple.Command
     UnitTests.Distribution.Simple.Compiler
     UnitTests.Distribution.Simple.Glob
+    UnitTests.Distribution.Simple.GHC.Build.ModuleCache
     UnitTests.Distribution.Simple.Program.GHC
     UnitTests.Distribution.Simple.Program.Internal
     UnitTests.Distribution.Simple.Setup.Config
@@ -77,6 +78,7 @@ test-suite unit-tests
     , tasty-quickcheck    <0.12
     , temporary
     , text
+    , time
 
   -- -threaded is load-bearing: the module-cache two-process concurrency test
   -- forks two threads that block in rawSystem. Without a threaded RTS those
