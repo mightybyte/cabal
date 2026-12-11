@@ -21,6 +21,7 @@ import qualified UnitTests.Distribution.System
 import qualified UnitTests.Distribution.Utils.CharSet
 import qualified UnitTests.Distribution.Utils.Generic
 import qualified UnitTests.Distribution.Utils.Json
+import qualified UnitTests.Distribution.Utils.ModuleCache
 import qualified UnitTests.Distribution.Utils.NubList
 import qualified UnitTests.Distribution.Utils.Path
 import qualified UnitTests.Distribution.Utils.Structured
@@ -55,6 +56,8 @@ tests =
     , testGroup "Distribution.Utils.Generic"
         UnitTests.Distribution.Utils.Generic.tests
     , testGroup "Distribution.Utils.Json" UnitTests.Distribution.Utils.Json.tests
+    , testGroup "Distribution.Utils.ModuleCache"
+        UnitTests.Distribution.Utils.ModuleCache.tests
     , testGroup "Distribution.Utils.NubList"
         UnitTests.Distribution.Utils.NubList.tests
     , testGroup "Distribution.Utils.Path"

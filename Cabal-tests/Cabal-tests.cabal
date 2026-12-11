@@ -49,6 +49,7 @@ test-suite unit-tests
     UnitTests.Distribution.Utils.CharSet
     UnitTests.Distribution.Utils.Generic
     UnitTests.Distribution.Utils.Json
+    UnitTests.Distribution.Utils.ModuleCache
     UnitTests.Distribution.Utils.NubList
     UnitTests.Distribution.Utils.Path
     UnitTests.Distribution.Utils.Structured
