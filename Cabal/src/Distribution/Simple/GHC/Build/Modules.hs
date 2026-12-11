@@ -9,6 +9,7 @@ module Distribution.Simple.GHC.Build.Modules
   , componentInputs
   ) where
 
+import Debug.Trace (trace)
 import Control.Monad.IO.Class
 import Distribution.Compat.Prelude
 

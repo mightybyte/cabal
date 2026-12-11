@@ -494,6 +494,8 @@ data BuildTimeSettings = BuildTimeSettings
   , buildSettingNumJobs :: ParStratInstall
   , buildSettingKeepGoing :: Bool
   , buildSettingOfflineMode :: Bool
+  , buildSettingModuleCache :: Bool
+  , buildSettingModuleCacheDir :: Maybe FilePath
   , buildSettingKeepTempFiles :: Bool
   , buildSettingRemoteRepos :: [RemoteRepo]
   , buildSettingLocalNoIndexRepos :: [LocalRepo]
@@ -546,6 +548,8 @@ instance NFData BuildTimeSettings where
         , rnf buildSettingNumJobs
         , rnf buildSettingKeepGoing
         , rnf buildSettingOfflineMode
+        , rnf buildSettingModuleCache
+        , rnf buildSettingModuleCacheDir
         , rnf buildSettingKeepTempFiles
         , rnf buildSettingRemoteRepos
         , rnf buildSettingLocalNoIndexRepos

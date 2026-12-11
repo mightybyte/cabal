@@ -434,6 +434,8 @@ resolveBuildTimeSettings
       buildSettingNumJobs = resolveNumJobsSetting projectConfigUseSemaphore projectConfigNumJobs
       buildSettingKeepGoing = fromFlag projectConfigKeepGoing
       buildSettingOfflineMode = fromFlag projectConfigOfflineMode
+      buildSettingModuleCache = fromFlag projectConfigModuleCache
+      buildSettingModuleCacheDir = flagToMaybe projectConfigModuleCacheDir
       buildSettingKeepTempFiles = fromFlag projectConfigKeepTempFiles
       buildSettingRemoteRepos = fromNubList projectConfigRemoteRepos
       buildSettingLocalNoIndexRepos = fromNubList projectConfigLocalNoIndexRepos

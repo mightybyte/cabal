@@ -139,6 +139,7 @@ import Distribution.Client.SetupWrapper
 import Distribution.Client.Store
 import Distribution.Client.Targets (userToPackageConstraint)
 import Distribution.Client.Types
+import Distribution.Client.Utils
 import Distribution.Client.Utils (concatMapM, duplicatesBy, incVersion)
 
 import qualified Distribution.Client.BuildReports.Storage as BuildReports
@@ -4309,11 +4310,12 @@ setupHsCommonFlags verbosity mbWorkDir builddir targets keepTempFiles =
 
 setupHsBuildFlags
   :: Flag String
+  -> BuildTimeSettings
   -> ElaboratedConfiguredPackage
   -> ElaboratedSharedConfig
   -> Cabal.CommonSetupFlags
   -> Cabal.BuildFlags
-setupHsBuildFlags par_strat elab _ common =
+setupHsBuildFlags par_strat buildSettings elab _ common =
   Cabal.BuildFlags
     { buildCommonFlags = common
     , buildProgramPaths = mempty -- unused, set at configure time
@@ -4324,21 +4326,41 @@ setupHsBuildFlags par_strat elab _ common =
           then -- Cabal 3.11 is the first version that supports parallelism semaphores
             par_strat
           else mempty
-    , -- The module cache is user-level and off unless enabled; W7 wires the
-      -- flag through BuildTimeSettings in a later step. Until then this stays
-      -- unset, which means "off" and reproduces today's behaviour exactly.
+    , -- User-level enablement, resolved through BuildTimeSettings. Unset
+      -- means off, and off reproduces today's behaviour exactly.
       buildModuleCache = mempty
     , buildModuleCacheDir = mempty
     }
 
-setupHsBuildArgs :: ElaboratedConfiguredPackage -> [String]
-setupHsBuildArgs elab@(ElaboratedConfiguredPackage{elabPkgOrComp = ElabPackage _})
+-- | The cache switches cabal-install passes to the build command.
+moduleCacheArgsFor :: BuildTimeSettings -> [String]
+moduleCacheArgsFor buildSettings =
+  ( if buildSettingModuleCache buildSettings
+      then ["--enable-module-cache"]
+      else []
+  )
+    ++ case buildSettingModuleCacheDir buildSettings of
+      Just dir -> ["--module-cache-dir=" ++ dir]
+      Nothing -> []
+
+setupHsBuildArgs :: BuildTimeSettings -> ElaboratedConfiguredPackage -> [String]
+setupHsBuildArgs buildSettings elab@(ElaboratedConfiguredPackage{elabPkgOrComp = ElabPackage _})
   -- Fix for #3335, don't pass build arguments if it's not supported
   | setupCliVersion (elabSetupScriptCliVersion elab) >= mkVersion [1, 17] =
       map (showComponentTarget (packageId elab)) (elabBuildTargets elab)
   | otherwise =
-      []
-setupHsBuildArgs (ElaboratedConfiguredPackage{elabPkgOrComp = ElabComponent _}) =
+      moduleCacheArgs
+  where
+    moduleCacheArgs =
+      ( if buildSettingModuleCache buildSettings
+          then ["--enable-module-cache"]
+          else []
+      )
+        ++ case buildSettingModuleCacheDir buildSettings of
+          Just dir -> ["--module-cache-dir=" ++ dir]
+          Nothing -> []
+-- Per-component builds take no targets, but still need the cache switches.
+setupHsBuildArgs _ (ElaboratedConfiguredPackage{elabPkgOrComp = ElabComponent _}) =
   []
 
 setupHsTestFlags

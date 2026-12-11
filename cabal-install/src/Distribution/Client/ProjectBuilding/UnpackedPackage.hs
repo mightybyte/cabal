@@ -385,10 +385,11 @@ buildAndRegisterUnpackedPackage
         flip filterBuildFlags v $
           setupHsBuildFlags
             comp_par_strat
+            buildTimeSettings
             pkg
             pkgshared
             (commonFlags $ buildArgs v)
-      buildArgs _ = setupHsBuildArgs pkg
+      buildArgs _ = setupHsBuildArgs buildTimeSettings pkg
 
       copyFlags destdir v =
         flip filterCopyFlags v $
