@@ -44,6 +44,15 @@ module Distribution.Simple.GHC.Build.ModuleCache
   , RestoreResult (..)
   , restoreModules
 
+    -- * Populating and counting
+  , populateModuleCache
+  , snapshotArtifacts
+  , ArtifactSnapshot
+  , classifyOutcomes
+  , ModuleOutcome (..)
+  , PopulationSummary (..)
+  , summariseOutcomes
+
     -- * Exclusions
   , ExclusionReason (..)
   , exclusionReason
@@ -55,11 +64,12 @@ import Control.Exception (try)
 import Distribution.Compat.Prelude
 
 import qualified Data.ByteString as BS
+import qualified Data.Map.Strict as Map
 import Distribution.ModuleName (ModuleName)
 import qualified Distribution.ModuleName as ModuleName
 import Distribution.PackageDescription (BuildInfo)
 import qualified Distribution.PackageDescription as PD
-import Distribution.Simple.Utils (debug)
+import Distribution.Simple.Utils (debug, ordNub)
 import Distribution.Utils.ModuleCache
 import Distribution.Utils.ModuleCache.Store
 import Distribution.Utils.Path hiding ((</>))
@@ -68,14 +78,17 @@ import Distribution.Pretty (prettyShow)
 import Language.Haskell.Extension (Extension (EnableExtension), KnownExtension (QuasiQuotes, TemplateHaskell))
 
 import qualified Data.Text as Text
-import Data.Time.Clock (getCurrentTime)
+import Data.Time.Clock (diffTimeToPicoseconds, getCurrentTime, utctDayTime)
 import System.Directory
   ( copyFileWithMetadata
+  , removeFile
   , createDirectoryIfMissing
   , doesFileExist
+  , getFileSize
+  , getModificationTime
   , setModificationTime
   )
-import System.FilePath (takeDirectory, takeExtension, (</>))
+import System.FilePath (dropExtension, takeDirectory, takeExtension, (</>))
 
 -- | How the module cache should behave for this invocation.
 --
@@ -285,3 +298,205 @@ preprocessedSourceExcluded files
     preprocessed f =
       takeExtension f
         `elem` [".hsc", ".chs", ".x", ".y", ".ly", ".cpphs"]
+
+-------------------------------------------------------------------------------
+-- Populating and counting
+-------------------------------------------------------------------------------
+
+-- | What actually happened to one module.
+data ModuleOutcome
+  = ModuleFromCache
+  -- ^ Restored before GHC ran, and GHC did not recompile it.
+  | ModuleCompiled
+  -- ^ GHC compiled it: a miss, or a hit whose dependency's interface moved.
+  deriving (Eq, Show)
+
+data PopulationSummary = PopulationSummary
+  { summaryFromCache :: Int
+  , summaryCompiled :: Int
+  }
+  deriving (Eq, Show)
+
+-- | Count outcomes.
+--
+-- Invariant: @summaryFromCache + summaryCompiled == length outcomes@.
+summariseOutcomes :: [ModuleOutcome] -> PopulationSummary
+summariseOutcomes outcomes =
+  PopulationSummary
+    { summaryFromCache = length [() | ModuleFromCache <- outcomes]
+    , summaryCompiled = length [() | ModuleCompiled <- outcomes]
+    }
+
+-- | A module's artifacts as they were before GHC ran: suffix to
+-- @(size, mtime in nanoseconds)@.
+--
+-- Size plus mtime distinguishes "GHC rewrote this" from "GHC left it
+-- alone", which is the judgement every build system makes. Hashing the bytes
+-- would be exact but would read every object twice per build.
+type ArtifactSnapshot = Map String (Integer, Integer)
+
+-- | Artifact suffixes GHC emits for one build way.
+wayArtifactSuffixes :: WayTag -> [String]
+wayArtifactSuffixes way =
+  let stem = case way of
+        WayStatic -> ""
+        WayDyn -> "dyn_"
+        WayProf -> "p_"
+        WayProfDyn -> "p_dyn_"
+   in [stem ++ "o", stem ++ "hi"]
+
+-- | Snapshot a module's artifacts in the build directory.
+--
+-- Taken immediately after 'restoreModules', so a module that was not restored
+-- has no snapshot and is counted as compiled.
+snapshotArtifacts
+  :: FilePath
+  -- ^ component build directory
+  -> ModuleKeyContext
+  -> ModuleName
+  -> IO ArtifactSnapshot
+snapshotArtifacts outDir kctx m = do
+  entries <- fmap catMaybes . for suffixes $ \suffix -> do
+    let path = outDir </> ModuleName.toFilePath m <.> suffix
+    r <- try (artifactStamp path)
+    pure $ case r of
+      Left (_ :: IOException) -> Nothing
+      Right stamp -> Just (suffix, stamp)
+  pure (Map.fromList entries)
+  where
+    suffixes = concatMap wayArtifactSuffixes (mkcWays kctx)
+
+artifactStamp :: FilePath -> IO (Integer, Integer)
+artifactStamp path = do
+  size <- getFileSize path
+  mtime <- getModificationTime path
+  -- UTCTime has no Real instance; diffTimeToPicoseconds is exact and avoids
+  -- floating point entirely.
+  let ns = diffTimeToPicoseconds (utctDayTime mtime) `div` 1000
+  pure (size, fromIntegral ns)
+
+-- | Decide each module's outcome by re-reading its artifacts after the build.
+--
+-- GHC, not us, decides what to recompile, so the only honest source for the
+-- hit count is the artifacts themselves: a module whose artifacts still match
+-- the pre-build snapshot was reused; anything else was compiled (whether it
+-- was a miss, or a hit that GHC recompiled because a dependency moved).
+classifyOutcomes
+  :: FilePath
+  -> ModuleKeyContext
+  -> [(ModuleName, ArtifactSnapshot)]
+  -> IO [ModuleOutcome]
+classifyOutcomes outDir kctx snapshotted =
+  for snapshotted $ \(m, before) -> do
+    after <- snapshotArtifacts outDir kctx m
+    pure $
+      if not (Map.null before) && after == before
+        then ModuleFromCache
+        else ModuleCompiled
+
+-- | Publish this component's artifacts into the cache.
+--
+-- Called after a successful build only: a failed build must not poison the
+-- cache (requirements constraint 8). Modules whose artifacts are not on disk
+-- are simply not recorded.
+--
+-- Any failure is a miss; this never throws because the cache is unusable.
+populateModuleCache
+  :: Verbosity
+  -> StoreLayout
+  -> String
+  -- ^ component key
+  -> ModuleKeyContext
+  -> FilePath
+  -- ^ component build directory
+  -> (ModuleName -> IO (Maybe (FilePath, FilePath)))
+  -> [ModuleName]
+  -> IO ()
+populateModuleCache verbosity layout componentKey kctx outDir resolveSource modules = do
+  entries <- fmap catMaybes . for modules $ \m -> do
+    r <- try (entryFor m)
+    case r of
+      Left (_ :: IOException) -> pure Nothing
+      Right e -> pure e
+  unless (null entries) $
+    void $
+      populateEntryWith layout verbosity componentKey $ \tmpDir -> do
+        written <- fmap concat $ for entries $ \e ->
+          fmap catMaybes $ for (meFiles e) $ \(suffix, relPath) -> do
+            let from = outDir </> ModuleName.toFilePath (moduleOf e) <.> suffix
+                to = tmpDir </> relPath
+            r <- try $ do
+              createDirectoryIfMissing True (takeDirectory to)
+              copyFileWithMetadata from to
+              -- copyFileWithMetadata can create the destination and then
+              -- fail on metadata, leaving a zero-byte file. Treat a
+              -- zero-length artifact as a failed copy: a truncated object
+              -- served as a hit would corrupt the build.
+              ok <- verifyArtifact from to
+              if ok then pure () else ioError (userError ("short copy: " ++ to))
+            case r of
+              Left (_ :: IOException) -> do
+                _ <- try (removeFile to) :: IO (Either IOException ())
+                pure Nothing
+              Right () -> pure (Just (meModule e, meKey e, (suffix, relPath)))
+        -- Only the artifacts that actually landed are recorded, so a failed
+        -- copy cannot publish a manifest promising files the entry lacks.
+        pure . Manifest $
+          [ ManifestEntry m k files
+          | m <- ordNub [m | (m, _, _) <- written]
+          , let k = fromMaybe "" (listToMaybe [key | (m', key, _) <- written, m' == m])
+          , let files = [f | (m', _, f) <- written, m' == m]
+          ]
+  where
+    entryFor m = do
+      msrc <- resolveSource m
+      case msrc of
+        Nothing -> pure Nothing
+        Just (relSrc, absSrc) -> do
+          present <- doesFileExist absSrc
+          if not present
+            then pure Nothing
+            else do
+              let candidates =
+                    [ (suffix, "m/" ++ ModuleName.toFilePath m <.> suffix)
+                    | way <- mkcWays kctx
+                    , suffix <- wayArtifactSuffixes way
+                    ]
+              onDisk <-
+                filterM
+                  ( \(suffix, _) ->
+                      doesFileExist (outDir </> ModuleName.toFilePath m <.> suffix)
+                  )
+                  candidates
+              if null onDisk
+                then pure Nothing
+                else do
+                  bytes <- BS.readFile absSrc
+                  pure $
+                    Just
+                      ManifestEntry
+                        { meModule = prettyShow m
+                        , meKey = moduleKeyFor kctx m relSrc bytes
+                        , meFiles = onDisk
+                        }
+
+    -- The entry's artifact paths already encode the module path
+    -- ("m/<Module/Path>.<suffix>"), so recover it from there rather than
+    -- reparsing meModule.
+    moduleOf e =
+      fromMaybe (ModuleName.fromString "") $
+        listToMaybe
+          [ ModuleName.fromString (dropExtension (drop 2 relPath))
+          | (_, relPath) <- meFiles e
+          ]
+
+-- | Is the destination a faithful copy of the source?
+--
+-- A size comparison catches the half-written file left behind when
+-- copyFileWithMetadata creates the target and then fails. An empty source is
+-- legitimate, so both sides must agree.
+verifyArtifact :: FilePath -> FilePath -> IO Bool
+verifyArtifact from to = do
+  srcSize <- getFileSize from
+  dstSize <- getFileSize to
+  pure (srcSize == dstSize)

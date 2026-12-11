@@ -55,6 +55,7 @@ module Distribution.Utils.ModuleCache.Store
 
     -- * Writing
   , populateEntry
+  , populateEntryWith
   , PopulateOutcome (..)
   ) where
 
@@ -164,7 +165,60 @@ populateEntry
   -- ^ payload writer, given a fresh directory to fill
   -> Manifest
   -> IO PopulateOutcome
-populateEntry layout verbosity key writePayload manifest = do
+populateEntry layout verbosity key writePayload manifest =
+  -- Discard the writer's own manifest and publish the caller's.
+  populateEntryWith layout verbosity key $ \tmpDir -> do
+    writePayload tmpDir
+    pure manifest
+
+-- | Like 'populateEntry', but the payload writer /returns/ the manifest that
+-- describes what it actually wrote.
+--
+-- This is the honest variant: the manifest is built from the files that
+-- really landed in the temp directory, so a partially failed copy cannot
+-- publish an entry promising artifacts it does not contain. The store writes
+-- whatever manifest it is given, unmodified, as the last step before the
+-- atomic rename.
+populateEntryWith
+  :: StoreLayout
+  -> Verbosity
+  -> String
+  -> (FilePath -> IO Manifest)
+  -> IO PopulateOutcome
+populateEntryWith layout verbosity key writePayload = do
+  result <-
+    try $ do
+      createDirectoryIfMissing True (incomingDir layout)
+      withTempDirectory (incomingDir layout) "new" $ \tmpDir -> do
+        manifest <- writePayload tmpDir
+        -- The manifest is written last, inside the temp dir, so a truncated
+        -- temp directory can never be mistaken for a complete entry.
+        LBS.writeFile (tmpDir </> "manifest") (encodeManifest manifest)
+        withFileLock verbosity (lockPath key) waitMsg $ do
+          exists <- try (doesDirectoryExist finalDir)
+          case exists of
+            Right True -> pure UseExistingEntry
+            Left (_ :: IOException) -> pure UseExistingEntry
+            Right False -> do
+              renameDirectory tmpDir finalDir
+              pure UseNewEntry
+  case result of
+    Left (_ :: SomeException) -> pure UseExistingEntry
+    Right outcome -> pure outcome
+  where
+    finalDir = entryDir layout key
+    lockPath k = incomingDir layout </> (k ++ ".lock")
+    waitMsg =
+      "Waiting for file lock on module cache entry " ++ key
+
+_oldPopulateEntry
+  :: StoreLayout
+  -> Verbosity
+  -> String
+  -> (FilePath -> IO ())
+  -> Manifest
+  -> IO PopulateOutcome
+_oldPopulateEntry layout verbosity key writePayload manifest = do
   result <-
     try $ do
       createDirectoryIfMissing True (incomingDir layout)

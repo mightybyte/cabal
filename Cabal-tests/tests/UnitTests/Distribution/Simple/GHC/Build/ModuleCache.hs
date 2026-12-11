@@ -8,6 +8,7 @@ import Prelude ()
 import Distribution.Compat.Prelude
 
 import qualified Data.ByteString.Char8 as BS
+import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Data.Time.Clock (addUTCTime, getCurrentTime)
 import Distribution.ModuleName (ModuleName)
@@ -27,8 +28,12 @@ import Language.Haskell.Extension
 import System.Directory
   ( createDirectoryIfMissing
   , doesFileExist
+  , getFileSize
   , getModificationTime
+  , getPermissions
   , setModificationTime
+  , setOwnerReadable
+  , setPermissions
   )
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -47,6 +52,21 @@ tests =
       , testCase "location independence end to end" case_restore_two_roots
       , testCase "restores only the modules that match" case_restore_partial
       , testCase "restores a hierarchical module" case_restore_hierarchical
+      ]
+  , testGroup
+      "populate"
+      [ testCase "populate then restore round trip" case_populate_roundtrip
+      , testCase "populate records only artifacts on disk" case_populate_partial
+      , testCase "populate of nothing writes nothing" case_populate_empty
+      , testCase "a failed copy is not recorded" case_populate_copy_failure
+      , testCase "populate then restore a hierarchical module" case_populate_hier
+      ]
+  , testGroup
+      "counting"
+      [ testCase "untouched artifacts count as from cache" case_count_reused
+      , testCase "rewritten artifacts count as compiled" case_count_recompiled
+      , testCase "summary sums to the module count" case_count_invariant
+      , testCase "no snapshot counts as compiled" case_count_no_snapshot
       ]
   , testGroup
       "exclusions"
@@ -326,3 +346,171 @@ case_exclude_hsc =
     "preprocessed source is excluded"
     (Just (ExcludedPreprocessor "preprocessed source"))
     (preprocessedSourceExcluded ["src" </> "Foo.hs", "src" </> "Bar.hsc"])
+
+-------------------------------------------------------------------------------
+-- Populate
+-------------------------------------------------------------------------------
+
+-- | The full cycle a second checkout performs: populate from build dir A, then
+-- restore into a fresh build dir B.
+case_populate_roundtrip :: Assertion
+case_populate_roundtrip = withPkg $ \root -> do
+  let layout = defaultStoreLayout (root </> "cache")
+      outA = root </> "buildA"
+      outB = root </> "buildB"
+  createDirectoryIfMissing True outA
+  createDirectoryIfMissing True outB
+  -- Build dir A has GHC's output for module A.
+  writeFile (outA </> "A.o") "OBJ"
+  writeFile (outA </> "A.hi") "HI"
+  populateModuleCache
+    testVerbosity
+    layout
+    componentKey
+    keyCtx
+    outA
+    (resolve root)
+    [moduleA]
+  -- Now restore into the fresh build dir B.
+  r <- restoreModules testVerbosity layout componentKey keyCtx outB (resolve root) [moduleA]
+  assertEqual "restored from the populated entry" [moduleA] (restoredModules r)
+  objThere <- doesFileExist (outB </> "A.o")
+  assertBool "A.o restored" objThere
+
+-- | Only artifacts that actually exist on disk are recorded, so a partially
+-- built component does not publish a manifest promising files it lacks.
+case_populate_partial :: Assertion
+case_populate_partial = withPkg $ \root -> do
+  let layout = defaultStoreLayout (root </> "cache")
+      outA = root </> "buildA"
+      outB = root </> "buildB"
+  createDirectoryIfMissing True outA
+  createDirectoryIfMissing True outB
+  -- Only the .o exists; the .hi does not.
+  writeFile (outA </> "A.o") "OBJ"
+  populateModuleCache testVerbosity layout componentKey keyCtx outA (resolve root) [moduleA]
+  m <- readManifest layout componentKey
+  case m of
+    Nothing -> assertFailure "an entry should have been written"
+    Just manifest ->
+      assertEqual
+        "only the artifact that exists is recorded"
+        [("o", "m/A.o")]
+        (concatMap meFiles (manifestEntries manifest))
+  r <- restoreModules testVerbosity layout componentKey keyCtx outB (resolve root) [moduleA]
+  assertEqual "the recorded artifact restores" [moduleA] (restoredModules r)
+
+-- | With no artifacts on disk at all, no entry is published.
+case_populate_empty :: Assertion
+case_populate_empty = withPkg $ \root -> do
+  let layout = defaultStoreLayout (root </> "cache")
+      outA = root </> "buildA"
+  createDirectoryIfMissing True outA
+  populateModuleCache testVerbosity layout componentKey keyCtx outA (resolve root) [moduleA]
+  m <- readManifest layout componentKey
+  assertEqual "no entry when nothing was built" Nothing m
+
+case_populate_hier :: Assertion
+case_populate_hier = withSystemTempDirectory "modulecache-w5-hier" $ \root -> do
+  let layout = defaultStoreLayout (root </> "cache")
+      outA = root </> "buildA"
+      outB = root </> "buildB"
+      hier = ModuleName.fromString "MyLib.Core"
+      relSrc = "src" </> "MyLib" </> "Core.hs"
+  createDirectoryIfMissing True (root </> "src" </> "MyLib")
+  createDirectoryIfMissing True (outA </> "MyLib")
+  createDirectoryIfMissing True outB
+  writeFile (root </> relSrc) srcContents
+  writeFile (outA </> "MyLib" </> "Core.o") "OBJ"
+  writeFile (outA </> "MyLib" </> "Core.hi") "HI"
+  let resolve' _ = pure (Just (relSrc, root </> relSrc))
+  populateModuleCache testVerbosity layout componentKey keyCtx outA resolve' [hier]
+  r <- restoreModules testVerbosity layout componentKey keyCtx outB resolve' [hier]
+  assertEqual "hierarchical module round trips" [hier] (restoredModules r)
+  there <- doesFileExist (outB </> "MyLib" </> "Core.o")
+  assertBool "artifact restored under MyLib/" there
+
+-------------------------------------------------------------------------------
+-- Counting
+-------------------------------------------------------------------------------
+
+-- | Artifacts unchanged across the build mean GHC genuinely reused them.
+case_count_reused :: Assertion
+case_count_reused = withPkg $ \root -> do
+  let out = root </> "build"
+  createDirectoryIfMissing True out
+  writeFile (out </> "A.o") "OBJ"
+  writeFile (out </> "A.hi") "HI"
+  before <- snapshotArtifacts out keyCtx moduleA
+  assertBool "snapshot is non-empty" (not (Map.null before))
+  outcomes <- classifyOutcomes out keyCtx [(moduleA, before)]
+  assertEqual "untouched artifacts count as from cache" [ModuleFromCache] outcomes
+
+-- | If GHC rewrote the artifact, the module was compiled even if it was
+-- restored first: a hit whose dependency changed.
+case_count_recompiled :: Assertion
+case_count_recompiled = withPkg $ \root -> do
+  let out = root </> "build"
+  createDirectoryIfMissing True out
+  writeFile (out </> "A.o") "OBJ"
+  writeFile (out </> "A.hi") "HI"
+  before <- snapshotArtifacts out keyCtx moduleA
+  -- Simulate GHC rewriting the object with different content.
+  writeFile (out </> "A.o") "DIFFERENT AND LONGER OBJECT CODE"
+  outcomes <- classifyOutcomes out keyCtx [(moduleA, before)]
+  assertEqual "rewritten artifacts count as compiled" [ModuleCompiled] outcomes
+
+case_count_invariant :: Assertion
+case_count_invariant = do
+  let outcomes = [ModuleFromCache, ModuleCompiled, ModuleFromCache]
+      s = summariseOutcomes outcomes
+  assertEqual "from cache" 2 (summaryFromCache s)
+  assertEqual "compiled" 1 (summaryCompiled s)
+  assertEqual
+    "cache + compiled == total"
+    (length outcomes)
+    (summaryFromCache s + summaryCompiled s)
+
+-- | A module with no pre-build snapshot was never restored, so it must count
+-- as compiled rather than inflating the hit count.
+case_count_no_snapshot :: Assertion
+case_count_no_snapshot = withPkg $ \root -> do
+  let out = root </> "build"
+  createDirectoryIfMissing True out
+  outcomes <- classifyOutcomes out keyCtx [(moduleA, Map.empty)]
+  assertEqual "no snapshot counts as compiled" [ModuleCompiled] outcomes
+
+-- | A copy that fails part-way must not publish a manifest promising the
+-- missing artifact: such an entry would be served later as a hit with
+-- missing files, and would inflate the hit count.
+--
+-- Simulated by making one artifact's source unreadable after the scan sees
+-- it: we replace the .hi with a directory, so the copy fails.
+case_populate_copy_failure :: Assertion
+case_populate_copy_failure = withPkg $ \root -> do
+  let layout = defaultStoreLayout (root </> "cache")
+      outA = root </> "buildA"
+  createDirectoryIfMissing True outA
+  writeFile (outA </> "A.o") "OBJ"
+  writeFile (outA </> "A.hi") "HI"
+  -- Make the .hi unreadable so its copy fails while the .o succeeds.
+  perms <- getPermissions (outA </> "A.hi")
+  setPermissions (outA </> "A.hi") (setOwnerReadable False perms)
+  populateModuleCache testVerbosity layout componentKey keyCtx outA (resolve root) [moduleA]
+  setPermissions (outA </> "A.hi") perms
+  m <- readManifest layout componentKey
+  case m of
+    -- Publishing nothing is also sound: we could not record the module.
+    Nothing -> pure ()
+    Just manifest ->
+      for_ (concatMap meFiles (manifestEntries manifest)) $ \(_, relPath) -> do
+        let path = entryDir layout componentKey </> relPath
+        -- A failed copy can leave a zero-byte file behind (the copy creates
+        -- the target, then fails on metadata), so existence alone is not
+        -- enough: the artifact must be non-empty.
+        there <- doesFileExist path
+        assertBool ("manifest promises a missing file: " ++ relPath) there
+        sz <- if there then getFileSize path else pure 0
+        assertBool
+          ("manifest promises an empty artifact: " ++ relPath)
+          (sz > 0)
