@@ -109,3 +109,15 @@ bench.html
 
 # ignore the downloaded binary files
 scripts/release/binary-downloads/
+
+## Local development scratch
+
+# Minimal project files used to build/test on a machine where the full
+# cabal.project cannot resolve (see docs/plans/*-handoff.md). They are
+# regenerated as needed rather than committed.
+cabal.min.project
+cabal.min2.project
+cabal.w2.project
+
+# Orchestration working state
+docs/context/
