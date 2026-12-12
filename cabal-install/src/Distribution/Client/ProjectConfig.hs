@@ -411,6 +411,7 @@ resolveBuildTimeSettings
   verbosity
   CabalDirLayout
     { cabalLogsDirectory
+    , cabalModuleCacheDir
     }
   ProjectConfig
     { projectConfigShared =
@@ -435,7 +436,12 @@ resolveBuildTimeSettings
       buildSettingKeepGoing = fromFlag projectConfigKeepGoing
       buildSettingOfflineMode = fromFlag projectConfigOfflineMode
       buildSettingModuleCache = fromFlag projectConfigModuleCache
-      buildSettingModuleCacheDir = flagToMaybe projectConfigModuleCacheDir
+      -- An explicit --module-cache-dir wins; otherwise the cache lives beside
+      -- the store. Resolving it here (rather than leaving it empty) matters:
+      -- an empty root makes every cache path relative, which would scatter
+      -- entries into whatever directory the build happens to run in.
+      buildSettingModuleCacheDir =
+        Just (fromMaybe cabalModuleCacheDir (flagToMaybe projectConfigModuleCacheDir))
       buildSettingKeepTempFiles = fromFlag projectConfigKeepTempFiles
       buildSettingRemoteRepos = fromNubList projectConfigRemoteRepos
       buildSettingLocalNoIndexRepos = fromNubList projectConfigLocalNoIndexRepos

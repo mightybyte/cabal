@@ -157,6 +157,10 @@ data StoreDirLayout = StoreDirLayout
 data CabalDirLayout = CabalDirLayout
   { cabalStoreDirLayout :: StoreDirLayout
   , cabalLogsDirectory :: FilePath
+  , cabalModuleCacheDir :: FilePath
+  -- ^ Root of the module build cache, a sibling of the store directory so it
+  -- lives with the rest of the user's Cabal state rather than, say, in the
+  -- project being built.
   }
 
 -- | Information about the root directory of the project.
@@ -332,8 +336,10 @@ mkCabalDirLayout
   -- ^ Log directory
   -> IO CabalDirLayout
 mkCabalDirLayout mstoreDir mlogDir = do
-  cabalStoreDirLayout <-
-    defaultStoreDirLayout <$> maybe defaultStoreDir pure mstoreDir
+  storeRoot <- maybe defaultStoreDir pure mstoreDir
+  let cabalStoreDirLayout = defaultStoreDirLayout storeRoot
   cabalLogsDirectory <-
     maybe defaultLogsDir pure mlogDir
+  let -- `storeRoot` ends in `store`; put the cache beside it.
+      cabalModuleCacheDir = takeDirectory storeRoot </> "module-cache"
   pure CabalDirLayout{..}
